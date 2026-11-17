@@ -61,7 +61,7 @@ inline auto create_item(budget::application::book_repository &repository, const 
 struct list_items_request
 {
     std::chrono::year_month year_month;
-    std::optional<budget::core::category_id> category_id;
+    std::optional<budget::core::category_id> category_id{};
 };
 
 enum class list_items_error

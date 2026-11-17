@@ -62,8 +62,8 @@ inline auto create_month(budget::application::book_repository &repository, const
 
 struct list_months_request
 {
-    std::optional<std::chrono::year_month> from;
-    std::optional<std::chrono::year_month> to;
+    std::optional<std::chrono::year_month> from{};
+    std::optional<std::chrono::year_month> to{};
 };
 
 enum class list_months_error

@@ -1,0 +1,230 @@
+module;
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include <CLI/CLI.hpp>
+
+export module budget.cli:item;
+
+import budget.application;
+import budget.core;
+import :month_value;
+
+namespace budget::cli::item
+{
+struct command_error
+{
+    int exit_code;
+    std::string message;
+};
+
+void report_error(const command_error &error, int &exit_code)
+{
+    std::cerr << error.message;
+    exit_code = error.exit_code;
+}
+} // namespace budget::cli::item
+
+export namespace budget::cli::item
+{
+struct item_options
+{
+    std::string name;
+    std::string month;
+    budget::core::amount expected{};
+    std::optional<budget::core::category_id> category_id;
+    budget::core::item_id id{};
+    bool force{};
+    int exit_code{};
+};
+
+void add_item_commands(CLI::App &app, item_options &command_options, budget::application::book_repository &repository)
+{
+    auto *item_command = app.add_subcommand("item", "Manage budget items");
+
+    auto *create_command = item_command->add_subcommand("create", "Create an item in a budget month");
+    create_command->add_option("name", command_options.name, "Item name")->required();
+    create_command->add_option("--month", command_options.month, "Budget month in YYYY-MM format")->required();
+    create_command->add_option("--expected", command_options.expected, "Expected whole-number amount")->required();
+    create_command->add_option("--category", command_options.category_id, "Category ID");
+
+    auto *list_command = item_command->add_subcommand("list", "List items in a budget month");
+    list_command->add_option("--month", command_options.month, "Budget month in YYYY-MM format")->required();
+    list_command->add_option("--category", command_options.category_id, "Filter by category ID");
+
+    auto *remove_command = item_command->add_subcommand("remove", "Remove an item from a budget month");
+    remove_command->add_option("id", command_options.id, "Item ID")->required();
+    remove_command->add_option("--month", command_options.month, "Budget month in YYYY-MM format")->required();
+    remove_command->add_flag("--force", command_options.force, "Remove the item and clear transaction references");
+
+    const auto parse_month_option =
+        [&command_options](const std::string &value,
+                           std::string_view option_name) -> std::optional<std::chrono::year_month> {
+        const auto parsed_month = budget::cli::month_value::parse(value);
+        if (!parsed_month)
+        {
+            std::cerr << "Invalid month '" << value << "'. Expected a valid YYYY-MM month for " << option_name << ".\n";
+            command_options.exit_code = 2;
+            return std::nullopt;
+        }
+        return parsed_month;
+    };
+
+    create_command->callback([&command_options, &repository, parse_month_option] {
+        const auto requested_month = parse_month_option(command_options.month, "--month");
+        if (!requested_month)
+        {
+            return;
+        }
+
+        const auto result =
+            budget::application::create_item(repository, {.year_month = *requested_month,
+                                                          .name = command_options.name,
+                                                          .category_id = command_options.category_id,
+                                                          .expected = command_options.expected})
+                .transform_error([&](budget::application::create_item_error error) {
+                    switch (error)
+                    {
+                    case budget::application::create_item_error::month_not_found:
+                        return command_error{
+                            .exit_code = 1,
+                            .message = "Budget month " + budget::cli::month_value::format(*requested_month) +
+                                       " was not found.\n",
+                        };
+                    case budget::application::create_item_error::category_not_found:
+                        return command_error{
+                            .exit_code = 1,
+                            .message = "Category " + std::to_string(*command_options.category_id) +
+                                       " was not found in budget month " +
+                                       budget::cli::month_value::format(*requested_month) + ".\n",
+                        };
+                    case budget::application::create_item_error::invalid_name:
+                        return command_error{
+                            .exit_code = 2,
+                            .message = "Item name must not be empty or whitespace only.\n",
+                        };
+                    case budget::application::create_item_error::duplicate_name:
+                        return command_error{
+                            .exit_code = 1,
+                            .message = "An item with that name already exists in the selected category "
+                                       "for budget month " +
+                                       budget::cli::month_value::format(*requested_month) + ".\n",
+                        };
+                    }
+                    std::unreachable();
+                });
+        if (!result)
+        {
+            report_error(result.error(), command_options.exit_code);
+            return;
+        }
+
+        std::cout << "Created item " << *result << " for " << budget::cli::month_value::format(*requested_month)
+                  << ".\n";
+    });
+
+    list_command->callback([&command_options, &repository, parse_month_option] {
+        const auto requested_month = parse_month_option(command_options.month, "--month");
+        if (!requested_month)
+        {
+            return;
+        }
+
+        const auto result =
+            budget::application::list_items(
+                repository, {.year_month = *requested_month, .category_id = command_options.category_id})
+                .transform_error([&](budget::application::list_items_error error) {
+                    switch (error)
+                    {
+                    case budget::application::list_items_error::month_not_found:
+                        return command_error{
+                            .exit_code = 1,
+                            .message = "Budget month " + budget::cli::month_value::format(*requested_month) +
+                                       " was not found.\n",
+                        };
+                    }
+                    std::unreachable();
+                });
+        if (!result)
+        {
+            report_error(result.error(), command_options.exit_code);
+            return;
+        }
+
+        const auto &items = *result;
+        if (items.empty())
+        {
+            std::cout << "No items found for " << budget::cli::month_value::format(*requested_month) << ".\n";
+            return;
+        }
+
+        std::cout << "ID | NAME | CATEGORY_ID | EXPECTED\n";
+        std::ranges::for_each(items, [](const auto &item) {
+            std::cout << item.id << " | " << item.name << " | ";
+            if (item.category_id)
+            {
+                std::cout << *item.category_id;
+            }
+            else
+            {
+                std::cout << "Uncategorized";
+            }
+            std::cout << " | " << item.expected << '\n';
+        });
+    });
+
+    remove_command->callback([&command_options, &repository, parse_month_option] {
+        const auto requested_month = parse_month_option(command_options.month, "--month");
+        if (!requested_month)
+        {
+            return;
+        }
+
+        const auto result =
+            budget::application::remove_item(
+                repository,
+                {.year_month = *requested_month, .item_id = command_options.id, .force = command_options.force})
+                .transform_error([&](budget::application::remove_item_error error) {
+                    switch (error)
+                    {
+                    case budget::application::remove_item_error::month_not_found:
+                        return command_error{
+                            .exit_code = 1,
+                            .message = "Budget month " + budget::cli::month_value::format(*requested_month) +
+                                       " was not found.\n",
+                        };
+                    case budget::application::remove_item_error::not_found:
+                        return command_error{
+                            .exit_code = 1,
+                            .message = "Item " + std::to_string(command_options.id) +
+                                       " was not found in budget month " +
+                                       budget::cli::month_value::format(*requested_month) + ".\n",
+                        };
+                    case budget::application::remove_item_error::in_use:
+                        return command_error{
+                            .exit_code = 1,
+                            .message = "Item " + std::to_string(command_options.id) +
+                                       " is in use. Use --force to remove it and clear transaction "
+                                       "references.\n",
+                        };
+                    }
+                    std::unreachable();
+                });
+        if (!result)
+        {
+            report_error(result.error(), command_options.exit_code);
+            return;
+        }
+
+        std::cout << "Removed item " << command_options.id << " from "
+                  << budget::cli::month_value::format(*requested_month) << ".\n";
+    });
+}
+} // namespace budget::cli::item

@@ -7,6 +7,7 @@ export module budget.cli;
 import budget.application;
 
 import :category;
+import :item;
 import :month;
 
 export namespace budget::cli
@@ -21,8 +22,19 @@ auto run(int argc, char *argv[], budget::application::book_repository &repositor
     category::category_options category_options;
     category::add_category_commands(app, category_options, repository);
 
+    item::item_options item_options;
+    item::add_item_commands(app, item_options, repository);
+
     CLI11_PARSE(app, argc, argv);
 
-    return month_options.exit_code != 0 ? month_options.exit_code : category_options.exit_code;
+    if (month_options.exit_code != 0)
+    {
+        return month_options.exit_code;
+    }
+    if (category_options.exit_code != 0)
+    {
+        return category_options.exit_code;
+    }
+    return item_options.exit_code;
 }
 } // namespace budget::cli

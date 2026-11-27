@@ -32,7 +32,7 @@ enum class create_category_error
 
 using create_category_response = std::expected<budget::core::category_id, create_category_error>;
 
-inline auto create_category(budget::application::book_repository &repository, const create_category_request &request)
+auto create_category(budget::application::book_repository &repository, const create_category_request &request)
     -> create_category_response
 {
     auto book = repository.load();
@@ -121,7 +121,7 @@ enum class remove_category_error
 
 using remove_category_response = std::expected<void, remove_category_error>;
 
-inline auto remove_category(budget::application::book_repository &repository, const remove_category_request &request)
+auto remove_category(budget::application::book_repository &repository, const remove_category_request &request)
     -> remove_category_response
 {
     auto book = repository.load();

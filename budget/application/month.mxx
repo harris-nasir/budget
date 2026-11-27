@@ -33,7 +33,7 @@ enum class create_month_error
 
 using create_month_response = std::expected<create_month_result, create_month_error>;
 
-inline auto create_month(budget::application::book_repository &repository, const create_month_request &request)
+auto create_month(budget::application::book_repository &repository, const create_month_request &request)
     -> create_month_response
 {
     if (!request.year_month)
@@ -73,7 +73,7 @@ enum class list_months_error
 
 using list_months_response = std::expected<std::vector<budget::core::month>, list_months_error>;
 
-inline auto list_months(budget::application::book_repository &repository, const list_months_request &request = {})
+auto list_months(budget::application::book_repository &repository, const list_months_request &request = {})
     -> list_months_response
 {
     if (request.from && request.to && *request.from > *request.to)

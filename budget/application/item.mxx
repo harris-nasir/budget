@@ -34,7 +34,7 @@ enum class create_item_error
 
 using create_item_response = std::expected<budget::core::item_id, create_item_error>;
 
-inline auto create_item(budget::application::book_repository &repository, const create_item_request &request)
+auto create_item(budget::application::book_repository &repository, const create_item_request &request)
     -> create_item_response
 {
     auto book = repository.load();
@@ -122,7 +122,7 @@ enum class remove_item_error
 
 using remove_item_response = std::expected<void, remove_item_error>;
 
-inline auto remove_item(budget::application::book_repository &repository, const remove_item_request &request)
+auto remove_item(budget::application::book_repository &repository, const remove_item_request &request)
     -> remove_item_response
 {
     auto book = repository.load();

@@ -2,6 +2,7 @@ module;
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <expected>
 #include <iterator>
 #include <optional>
@@ -41,6 +42,16 @@ class month
     {
         not_found,
         in_use,
+    };
+
+    enum class create_transaction_error
+    {
+        invalid_date,
+        date_outside_month,
+        invalid_description,
+        category_not_found,
+        item_not_found,
+        category_item_mismatch,
     };
 
     explicit month(budget::types::period period) : period_(period)
@@ -175,8 +186,7 @@ class month
     }
 
     [[nodiscard]]
-    auto remove_item(budget::types::item_id item_id, bool force = false)
-        -> std::expected<void, remove_item_error>
+    auto remove_item(budget::types::item_id item_id, bool force = false) -> std::expected<void, remove_item_error>
     {
         const auto item = std::ranges::find(items_, item_id, &budget::types::item::id);
         if (item == items_.end())
@@ -206,24 +216,57 @@ class month
         return {};
     }
 
-    budget::types::transaction_id create_transaction(
-        std::string_view description, budget::types::transaction_type type, budget::types::amount amount,
-        budget::types::date timestamp, std::optional<budget::types::category_id> category_id = std::nullopt,
-        std::optional<budget::types::item_id> item_id = std::nullopt)
+    [[nodiscard]]
+    auto create_transaction(std::string_view description, budget::types::transaction_type type,
+                            budget::types::amount amount, budget::types::date timestamp,
+                            std::optional<budget::types::category_id> category_id = std::nullopt,
+                            std::optional<budget::types::item_id> item_id = std::nullopt)
+        -> std::expected<budget::types::transaction_id, create_transaction_error>
     {
-        const auto new_transaction_id = transaction_id_ + 1;
+        if (!timestamp.ok())
+        {
+            return std::unexpected{create_transaction_error::invalid_date};
+        }
 
-        auto transaction = budget::types::transaction{
+        if (std::chrono::year_month{timestamp.year(), timestamp.month()} != period_.year_month)
+        {
+            return std::unexpected{create_transaction_error::date_outside_month};
+        }
+
+        if (std::ranges::all_of(description,
+                                [](const unsigned char character) { return std::isspace(character) != 0; }))
+        {
+            return std::unexpected{create_transaction_error::invalid_description};
+        }
+
+        const auto item = item_id ? std::ranges::find(items_, *item_id, &budget::types::item::id) : items_.end();
+        if (item_id && item == items_.end())
+        {
+            return std::unexpected{create_transaction_error::item_not_found};
+        }
+
+        if (item_id && category_id && item->category_id != category_id)
+        {
+            return std::unexpected{create_transaction_error::category_item_mismatch};
+        }
+
+        const auto resolved_category_id = item_id ? item->category_id : category_id;
+        if (resolved_category_id &&
+            !std::ranges::contains(categories_, *resolved_category_id, &budget::types::category::id))
+        {
+            return std::unexpected{create_transaction_error::category_not_found};
+        }
+
+        const auto new_transaction_id = transaction_id_ + 1;
+        transactions_.push_back(budget::types::transaction{
             .id = new_transaction_id,
-            .category_id = category_id,
+            .category_id = resolved_category_id,
             .item_id = item_id,
             .type = type,
             .description = std::string{description},
             .amount = amount,
             .timestamp = timestamp,
-        };
-
-        transactions_.push_back(transaction);
+        });
 
         transaction_id_ = new_transaction_id;
         return transaction_id_;

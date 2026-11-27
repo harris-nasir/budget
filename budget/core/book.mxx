@@ -61,6 +61,22 @@ class book
         in_use,
     };
 
+    enum class create_transaction_error
+    {
+        month_not_found,
+        invalid_date,
+        date_outside_month,
+        invalid_description,
+        category_not_found,
+        item_not_found,
+        category_item_mismatch,
+    };
+
+    enum class list_transactions_error
+    {
+        month_not_found,
+    };
+
     void create_budget(std::chrono::year_month year_month)
     {
         const auto new_period_id = period_id_ + 1;
@@ -209,6 +225,61 @@ class book
                 }
                 std::unreachable();
             });
+    }
+
+    [[nodiscard]]
+    auto create_transaction(budget::types::date timestamp, std::string_view description,
+                            budget::types::transaction_type type, budget::types::amount amount,
+                            std::optional<budget::types::category_id> category_id = std::nullopt,
+                            std::optional<budget::types::item_id> item_id = std::nullopt)
+        -> std::expected<budget::types::transaction_id, create_transaction_error>
+    {
+        if (!timestamp.ok())
+        {
+            return std::unexpected{create_transaction_error::invalid_date};
+        }
+
+        const auto year_month = std::chrono::year_month{timestamp.year(), timestamp.month()};
+        const auto month = std::ranges::find_if(
+            months_, [year_month](const auto &month) { return month.period().year_month == year_month; });
+        if (month == months_.end())
+        {
+            return std::unexpected{create_transaction_error::month_not_found};
+        }
+
+        return month->create_transaction(description, type, amount, timestamp, category_id, item_id)
+            .transform_error([](budget::month::create_transaction_error error) {
+                switch (error)
+                {
+                case budget::month::create_transaction_error::invalid_date:
+                    return create_transaction_error::invalid_date;
+                case budget::month::create_transaction_error::date_outside_month:
+                    return create_transaction_error::date_outside_month;
+                case budget::month::create_transaction_error::invalid_description:
+                    return create_transaction_error::invalid_description;
+                case budget::month::create_transaction_error::category_not_found:
+                    return create_transaction_error::category_not_found;
+                case budget::month::create_transaction_error::item_not_found:
+                    return create_transaction_error::item_not_found;
+                case budget::month::create_transaction_error::category_item_mismatch:
+                    return create_transaction_error::category_item_mismatch;
+                }
+                std::unreachable();
+            });
+    }
+
+    [[nodiscard]]
+    auto list_transactions(std::chrono::year_month year_month) const
+        -> std::expected<std::vector<budget::types::transaction>, list_transactions_error>
+    {
+        const auto month = std::ranges::find_if(
+            months_, [year_month](const auto &month) { return month.period().year_month == year_month; });
+        if (month == months_.end())
+        {
+            return std::unexpected{list_transactions_error::month_not_found};
+        }
+
+        return month->transactions();
     }
 
     [[nodiscard]]

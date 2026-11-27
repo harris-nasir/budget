@@ -116,6 +116,51 @@ TEST_CASE("book item operations report missing months")
     CHECK(remove_result.error() == budget::core::book::remove_item_error::month_not_found);
 }
 
+TEST_CASE("book routes transactions by their dates and lists them by month")
+{
+    using namespace std::chrono;
+    budget::core::book book;
+    const auto january = year{2025} / January;
+    const auto february = year{2025} / February;
+    book.create_budget(january);
+    book.create_budget(february);
+    const auto category_id = book.create_category(january, "Groceries");
+    REQUIRE(category_id.has_value());
+    const auto item_id = book.create_item(january, "Milk", *category_id, 100);
+    REQUIRE(item_id.has_value());
+
+    const auto created = book.create_transaction(year{2025} / January / 12, "Milk", budget::core::transaction_type::expense,
+                                                 5, std::nullopt, *item_id);
+    const auto january_transactions = book.list_transactions(january);
+    const auto february_transactions = book.list_transactions(february);
+
+    REQUIRE(created.has_value());
+    CHECK(*created == 1);
+    REQUIRE(january_transactions.has_value());
+    REQUIRE(february_transactions.has_value());
+    REQUIRE(january_transactions->size() == 1);
+    CHECK(february_transactions->empty());
+    CHECK(january_transactions->front().category_id == *category_id);
+    CHECK(january_transactions->front().item_id == *item_id);
+    CHECK(january_transactions->front().timestamp == year{2025} / January / 12);
+}
+
+TEST_CASE("book reports missing months for transaction operations")
+{
+    using namespace std::chrono;
+    budget::core::book book;
+    const auto requested_month = year{2025} / January;
+    const auto date = year{2025} / January / 12;
+
+    const auto create_result = book.create_transaction(date, "Payday", budget::core::transaction_type::income, 2500);
+    const auto list_result = book.list_transactions(requested_month);
+
+    REQUIRE(!create_result.has_value());
+    CHECK(create_result.error() == budget::core::book::create_transaction_error::month_not_found);
+    REQUIRE(!list_result.has_value());
+    CHECK(list_result.error() == budget::core::book::list_transactions_error::month_not_found);
+}
+
 TEST_CASE("book category operations report missing months")
 {
     using namespace std::chrono;

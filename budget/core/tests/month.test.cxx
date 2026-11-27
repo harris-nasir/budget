@@ -239,22 +239,79 @@ TEST_CASE("month reports missing items during removal")
     CHECK(result.error() == budget::core::month::remove_item_error::not_found);
 }
 
-TEST_CASE("month creates transactions")
+TEST_CASE("month creates uncategorized transactions")
 {
     budget::core::month month{test_period()};
 
-    const auto id = month.create_transaction("Payday", budget::core::transaction_type::income, 2500, test_date(), 3, 9);
+    const auto id = month.create_transaction("Payday", budget::core::transaction_type::income, 2500, test_date());
+    REQUIRE(id.has_value());
     const auto transactions = month.transactions();
 
-    REQUIRE(id == 1);
+    REQUIRE(*id == 1);
     REQUIRE(transactions.size() == 1);
-    CHECK(transactions[0].id == id);
-    CHECK(transactions[0].category_id == 3);
-    CHECK(transactions[0].item_id == 9);
+    CHECK(transactions[0].id == *id);
+    CHECK_FALSE(transactions[0].category_id.has_value());
+    CHECK_FALSE(transactions[0].item_id.has_value());
     CHECK(transactions[0].type == budget::core::transaction_type::income);
     CHECK(transactions[0].description == "Payday");
     CHECK(transactions[0].amount == 2500);
     CHECK(transactions[0].timestamp.year() == std::chrono::year{2025});
     CHECK(transactions[0].timestamp.month() == std::chrono::March);
     CHECK(transactions[0].timestamp.day() == std::chrono::day{15});
+}
+
+TEST_CASE("month derives a transaction category from its item")
+{
+    budget::core::month month{test_period()};
+    const auto category_id = month.create_category("Groceries");
+    REQUIRE(category_id.has_value());
+    const auto item_id = month.create_item("Milk", *category_id, 100);
+    REQUIRE(item_id.has_value());
+
+    const auto result = month.create_transaction("Milk", budget::core::transaction_type::expense, 5, test_date(),
+                                                  std::nullopt, *item_id);
+
+    REQUIRE(result.has_value());
+    const auto transactions = month.transactions();
+    REQUIRE(transactions.size() == 1);
+    CHECK(transactions.front().category_id == *category_id);
+    CHECK(transactions.front().item_id == *item_id);
+}
+
+TEST_CASE("month rejects invalid transaction dates and references")
+{
+    budget::core::month month{test_period()};
+    const auto category_id = month.create_category("Groceries");
+    REQUIRE(category_id.has_value());
+    const auto item_id = month.create_item("Milk", *category_id, 100);
+    REQUIRE(item_id.has_value());
+
+    const auto invalid_date = month.create_transaction(
+        "Milk", budget::core::transaction_type::expense, 5, budget::core::date{std::chrono::year{2025},
+                                                                                 std::chrono::March,
+                                                                                 std::chrono::day{32}});
+    const auto outside_month = month.create_transaction("Milk", budget::core::transaction_type::expense, 5,
+                                                         std::chrono::year{2025} / std::chrono::April / 1);
+    const auto empty_description = month.create_transaction(" \t", budget::core::transaction_type::expense, 5,
+                                                              test_date());
+    const auto missing_category = month.create_transaction("Milk", budget::core::transaction_type::expense, 5,
+                                                             test_date(), 99);
+    const auto missing_item = month.create_transaction("Milk", budget::core::transaction_type::expense, 5,
+                                                        test_date(), std::nullopt, 99);
+    const auto mismatched_category = month.create_transaction("Milk", budget::core::transaction_type::expense, 5,
+                                                               test_date(), 99, *item_id);
+
+    REQUIRE(!invalid_date.has_value());
+    CHECK(invalid_date.error() == budget::core::month::create_transaction_error::invalid_date);
+    REQUIRE(!outside_month.has_value());
+    CHECK(outside_month.error() == budget::core::month::create_transaction_error::date_outside_month);
+    REQUIRE(!empty_description.has_value());
+    CHECK(empty_description.error() == budget::core::month::create_transaction_error::invalid_description);
+    REQUIRE(!missing_category.has_value());
+    CHECK(missing_category.error() == budget::core::month::create_transaction_error::category_not_found);
+    REQUIRE(!missing_item.has_value());
+    CHECK(missing_item.error() == budget::core::month::create_transaction_error::item_not_found);
+    REQUIRE(!mismatched_category.has_value());
+    CHECK(mismatched_category.error() == budget::core::month::create_transaction_error::category_item_mismatch);
+    CHECK(month.transactions().empty());
 }

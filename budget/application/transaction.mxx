@@ -1,0 +1,194 @@
+module;
+
+#include <algorithm>
+#include <chrono>
+#include <expected>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+export module budget.application:transaction;
+
+import budget.application.repository;
+import budget.core;
+
+namespace budget::application::transaction
+{
+auto local_today() -> budget::core::date
+{
+    using namespace std::chrono;
+    const auto local = current_zone()->to_local(system_clock::now());
+    return year_month_day{floor<days>(local)};
+}
+} // namespace budget::application::transaction
+
+export namespace budget::application::transaction
+{
+struct create_transaction_request
+{
+    std::optional<budget::core::date> date{};
+    budget::core::transaction_type type{budget::core::transaction_type::expense};
+    budget::core::amount amount;
+    std::optional<std::string> item_name{};
+    std::optional<std::string> description{};
+    std::optional<std::string> category_name{};
+};
+
+enum class create_transaction_error
+{
+    month_not_found,
+    invalid_date,
+    invalid_description,
+    category_not_found,
+    item_not_found,
+    ambiguous_item_name,
+    category_item_mismatch,
+};
+
+using create_transaction_response = std::expected<budget::core::transaction_id, create_transaction_error>;
+
+auto create_transaction(budget::application::book_repository &repository,
+                               const create_transaction_request &request) -> create_transaction_response
+{
+    const auto date = request.date.value_or(local_today());
+    if (!date.ok())
+    {
+        return std::unexpected{create_transaction_error::invalid_date};
+    }
+
+    auto book = repository.load();
+    const auto year_month = std::chrono::year_month{date.year(), date.month()};
+    if (!book.contains_budget(year_month))
+    {
+        return std::unexpected{create_transaction_error::month_not_found};
+    }
+
+    std::optional<budget::core::category_id> category_id;
+    if (request.category_name)
+    {
+        const auto categories = book.list_categories(year_month);
+        if (!categories)
+        {
+            return std::unexpected{create_transaction_error::month_not_found};
+        }
+
+        const auto category = std::ranges::find(*categories, *request.category_name, &budget::core::category::name);
+        if (category == categories->end())
+        {
+            return std::unexpected{create_transaction_error::category_not_found};
+        }
+        category_id = category->id;
+    }
+
+    std::optional<budget::core::item_id> item_id;
+    if (request.item_name)
+    {
+        const auto items = book.list_items(year_month);
+        if (!items)
+        {
+            return std::unexpected{create_transaction_error::month_not_found};
+        }
+
+        std::vector<budget::core::item> matching_items;
+        std::ranges::copy_if(*items, std::back_inserter(matching_items), [&request, category_id](const auto &item) {
+            return item.name == *request.item_name && (!category_id || item.category_id == category_id);
+        });
+
+        if (matching_items.empty())
+        {
+            const auto item_name_exists =
+                std::ranges::any_of(*items, [&request](const auto &item) { return item.name == *request.item_name; });
+            return std::unexpected{item_name_exists && category_id ? create_transaction_error::category_item_mismatch
+                                                                   : create_transaction_error::item_not_found};
+        }
+
+        if (matching_items.size() > 1)
+        {
+            return std::unexpected{create_transaction_error::ambiguous_item_name};
+        }
+
+        item_id = matching_items.front().id;
+        category_id = matching_items.front().category_id;
+    }
+
+    const auto description = request.description ? *request.description : request.item_name.value_or(std::string{});
+    if (description.empty())
+    {
+        return std::unexpected{create_transaction_error::invalid_description};
+    }
+
+    const auto result = book.create_transaction(date, description, request.type, request.amount, category_id, item_id)
+                            .transform_error([](budget::core::book::create_transaction_error error) {
+                                switch (error)
+                                {
+                                case budget::core::book::create_transaction_error::month_not_found:
+                                    return create_transaction_error::month_not_found;
+                                case budget::core::book::create_transaction_error::invalid_date:
+                                    return create_transaction_error::invalid_date;
+                                case budget::core::book::create_transaction_error::date_outside_month:
+                                    return create_transaction_error::invalid_date;
+                                case budget::core::book::create_transaction_error::invalid_description:
+                                    return create_transaction_error::invalid_description;
+                                case budget::core::book::create_transaction_error::category_not_found:
+                                    return create_transaction_error::category_not_found;
+                                case budget::core::book::create_transaction_error::item_not_found:
+                                    return create_transaction_error::item_not_found;
+                                case budget::core::book::create_transaction_error::category_item_mismatch:
+                                    return create_transaction_error::category_item_mismatch;
+                                }
+                                std::unreachable();
+                            });
+    if (result)
+    {
+        repository.save(book);
+    }
+    return result;
+}
+
+struct list_transactions_request
+{
+    std::optional<std::chrono::year_month> from{};
+    std::optional<std::chrono::year_month> to{};
+};
+
+struct transaction_listing
+{
+    std::chrono::year_month year_month;
+    std::vector<budget::core::transaction> transactions;
+};
+
+enum class list_transactions_error
+{
+    from_after_to,
+};
+
+using list_transactions_response = std::expected<std::vector<transaction_listing>, list_transactions_error>;
+
+auto list_transactions(budget::application::book_repository &repository,
+                              const list_transactions_request &request = {}) -> list_transactions_response
+{
+    if (request.from && request.to && *request.from > *request.to)
+    {
+        return std::unexpected{list_transactions_error::from_after_to};
+    }
+
+    const auto book = repository.load();
+    const auto months = book.months();
+    std::vector<budget::core::month> matching_months;
+    std::ranges::copy_if(months, std::back_inserter(matching_months), [&request](const auto &month) {
+        const auto year_month = month.period().year_month;
+        return (!request.from || year_month >= *request.from) && (!request.to || year_month <= *request.to);
+    });
+
+    std::vector<transaction_listing> listings;
+    std::ranges::for_each(matching_months, [&listings](const auto &month) {
+        listings.emplace_back(transaction_listing{
+            .year_month = month.period().year_month,
+            .transactions = month.transactions(),
+        });
+    });
+    return listings;
+}
+} // namespace budget::application::transaction

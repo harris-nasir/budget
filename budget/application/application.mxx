@@ -25,6 +25,7 @@ using ::budget::application::item::create_item;
 using ::budget::application::item::create_item_error;
 using ::budget::application::item::create_item_request;
 using ::budget::application::item::create_item_response;
+using ::budget::application::item::item_listing;
 using ::budget::application::item::list_items;
 using ::budget::application::item::list_items_error;
 using ::budget::application::item::list_items_request;

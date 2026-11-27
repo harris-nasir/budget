@@ -69,7 +69,7 @@ auto create_item(fake_book_repository &repository, std::string name, std::string
 auto list_items(fake_book_repository &repository, std::string month,
                 std::optional<std::string> category_id = std::nullopt) -> int
 {
-    auto arguments = std::vector<std::string>{"budget", "item", "list", "--month", std::move(month)};
+    auto arguments = std::vector<std::string>{"budget", "item", "list", "--from", month, "--to", std::move(month)};
     if (category_id)
     {
         arguments.emplace_back("--category");
@@ -167,13 +167,15 @@ TEST_CASE("item list accepts an optional category filter without saving")
     CHECK(repository.save_count == saves_before_list);
 }
 
-TEST_CASE("item list rejects malformed and missing months")
+TEST_CASE("item list accepts all months and rejects malformed or reversed bounds")
 {
     fake_book_repository repository;
 
-    CHECK(list_items(repository, "2026-1") == 2);
-    CHECK(repository.load_count == 0);
-    CHECK(list_items(repository, "2026-10") == 1);
+    CHECK(run_cli({"budget", "item", "list"}, repository) == 0);
+    CHECK(repository.load_count == 1);
+    CHECK(run_cli({"budget", "item", "list", "--from", "2026-1"}, repository) == 2);
+    CHECK(repository.load_count == 1);
+    CHECK(run_cli({"budget", "item", "list", "--from", "2026-11", "--to", "2026-10"}, repository) == 2);
     CHECK(repository.load_count == 1);
     CHECK(repository.save_count == 0);
 }

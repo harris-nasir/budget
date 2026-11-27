@@ -61,13 +61,15 @@ TEST_CASE("create_item persists a categorized item")
     CHECK(items->front().category_id == category_id);
     CHECK(items->front().expected == 1200);
 
-    const auto category_listing = budget::application::list_categories(repository, {.year_month = requested_month()});
+    const auto category_listing = budget::application::list_categories(
+        repository, {.from = requested_month(), .to = requested_month()});
     REQUIRE(category_listing.has_value());
-    REQUIRE(category_listing->items.size() == 1);
-    REQUIRE(category_listing->budgets.size() == 1);
-    CHECK(category_listing->items.front().id == *response);
-    CHECK(category_listing->items.front().expected == 1200);
-    CHECK(category_listing->budgets.front().allocated == 0);
+    REQUIRE(category_listing->size() == 1);
+    REQUIRE(category_listing->front().items.size() == 1);
+    REQUIRE(category_listing->front().budgets.size() == 1);
+    CHECK(category_listing->front().items.front().id == *response);
+    CHECK(category_listing->front().items.front().expected == 1200);
+    CHECK(category_listing->front().budgets.front().allocated == 0);
 }
 
 TEST_CASE("create_item persists an uncategorized item")
@@ -145,28 +147,48 @@ TEST_CASE("list_items supports optional category filtering without saving")
     const auto loads_before_list = repository.load_count;
     const auto saves_before_list = repository.save_count;
 
-    const auto all_items = budget::application::list_items(repository, {.year_month = requested_month()});
-    const auto category_items =
-        budget::application::list_items(repository, {.year_month = requested_month(), .category_id = category_id});
+    const auto all_items = budget::application::list_items(
+        repository, {.from = requested_month(), .to = requested_month()});
+    const auto category_items = budget::application::list_items(
+        repository, {.from = requested_month(), .to = requested_month(), .category_id = category_id});
 
     REQUIRE(all_items.has_value());
     REQUIRE(category_items.has_value());
-    CHECK(all_items->size() == 2);
+    REQUIRE(all_items->size() == 1);
+    CHECK(all_items->front().year_month == requested_month());
+    CHECK(all_items->front().items.size() == 2);
     REQUIRE(category_items->size() == 1);
-    CHECK(category_items->front().name == "Rent");
+    CHECK(category_items->front().items.size() == 1);
+    CHECK(category_items->front().items.front().name == "Rent");
     CHECK(repository.load_count == loads_before_list + 2);
     CHECK(repository.save_count == saves_before_list);
 }
 
-TEST_CASE("list_items reports a missing month")
+TEST_CASE("list_items returns an empty result for a month with no items")
+{
+    fake_book_repository repository;
+    repository.stored_book.create_budget(requested_month());
+
+    const auto response = budget::application::list_items(
+        repository, {.from = requested_month(), .to = requested_month()});
+
+    REQUIRE(response.has_value());
+    REQUIRE(response->size() == 1);
+    CHECK(response->front().items.empty());
+    CHECK(repository.load_count == 1);
+    CHECK(repository.save_count == 0);
+}
+
+TEST_CASE("list_items rejects reversed month bounds without loading the book")
 {
     fake_book_repository repository;
 
-    const auto response = budget::application::list_items(repository, {.year_month = requested_month()});
+    const auto response = budget::application::list_items(
+        repository, {.from = requested_month(), .to = std::chrono::year{2026} / std::chrono::September});
 
     REQUIRE(!response.has_value());
-    CHECK(response.error() == budget::application::list_items_error::month_not_found);
-    CHECK(repository.load_count == 1);
+    CHECK(response.error() == budget::application::list_items_error::from_after_to);
+    CHECK(repository.load_count == 0);
     CHECK(repository.save_count == 0);
 }
 

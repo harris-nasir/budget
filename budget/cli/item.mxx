@@ -38,6 +38,8 @@ struct item_options
 {
     std::string name;
     std::string month;
+    std::string from;
+    std::string to;
     budget::core::amount expected{};
     std::optional<budget::core::category_id> category_id;
     budget::core::item_id id{};
@@ -55,9 +57,10 @@ void add_item_commands(CLI::App &app, item_options &command_options, budget::app
     create_command->add_option("--expected", command_options.expected, "Expected whole-number amount")->required();
     create_command->add_option("--category", command_options.category_id, "Category ID");
 
-    auto *list_command = item_command->add_subcommand("list", "List items in a budget month");
-    list_command->add_option("--month", command_options.month, "Budget month in YYYY-MM format")->required();
-    list_command->add_option("--category", command_options.category_id, "Filter by category ID");
+    auto *list_command = item_command->add_subcommand("list", "List items across budget months");
+    list_command->add_option("--from", command_options.from, "First month to include in YYYY-MM format");
+    list_command->add_option("--to", command_options.to, "Last month to include in YYYY-MM format");
+    list_command->add_option("--category", command_options.category_id, "Filter by category ID in each month");
 
     auto *remove_command = item_command->add_subcommand("remove", "Remove an item from a budget month");
     remove_command->add_option("id", command_options.id, "Item ID")->required();
@@ -131,52 +134,66 @@ void add_item_commands(CLI::App &app, item_options &command_options, budget::app
     });
 
     list_command->callback([&command_options, &repository, parse_month_option] {
-        const auto requested_month = parse_month_option(command_options.month, "--month");
-        if (!requested_month)
+        std::optional<std::chrono::year_month> from;
+        if (!command_options.from.empty())
         {
-            return;
+            from = parse_month_option(command_options.from, "--from");
+            if (!from)
+            {
+                return;
+            }
         }
 
-        const auto result =
-            budget::application::list_items(
-                repository, {.year_month = *requested_month, .category_id = command_options.category_id})
-                .transform_error([&](budget::application::list_items_error error) {
-                    switch (error)
-                    {
-                    case budget::application::list_items_error::month_not_found:
-                        return command_error{
-                            .exit_code = 1,
-                            .message = "Budget month " + budget::cli::month_value::format(*requested_month) +
-                                       " was not found.\n",
-                        };
-                    }
-                    std::unreachable();
-                });
+        std::optional<std::chrono::year_month> to;
+        if (!command_options.to.empty())
+        {
+            to = parse_month_option(command_options.to, "--to");
+            if (!to)
+            {
+                return;
+            }
+        }
+
+        const auto result = budget::application::list_items(
+            repository, {.from = from, .to = to, .category_id = command_options.category_id});
         if (!result)
         {
-            report_error(result.error(), command_options.exit_code);
-            return;
+            switch (result.error())
+            {
+            case budget::application::list_items_error::from_after_to:
+                std::cerr << "The --from month must not be after the --to month.\n";
+                command_options.exit_code = 2;
+                return;
+            }
         }
 
-        const auto &items = *result;
-        if (items.empty())
+        if (result->empty())
         {
-            std::cout << "No items found for " << budget::cli::month_value::format(*requested_month) << ".\n";
+            std::cout << "No items found.\n";
             return;
         }
 
-        std::cout << "ID | NAME | CATEGORY_ID | EXPECTED\n";
-        std::ranges::for_each(items, [](const auto &item) {
-            std::cout << item.id << " | " << item.name << " | ";
-            if (item.category_id)
+        std::ranges::for_each(*result, [](const auto &listing) {
+            std::cout << budget::cli::month_value::format(listing.year_month) << '\n';
+            if (listing.items.empty())
             {
-                std::cout << *item.category_id;
+                std::cout << "No items found.\n";
+                return;
             }
-            else
-            {
-                std::cout << "Uncategorized";
-            }
-            std::cout << " | " << item.expected << '\n';
+
+            std::cout << "ID | NAME | CATEGORY_ID | EXPECTED\n";
+            std::ranges::for_each(listing.items, [](const auto &item) {
+                std::cout << item.id << " | " << item.name << " | ";
+                if (item.category_id)
+                {
+                    std::cout << *item.category_id;
+                }
+                else
+                {
+                    std::cout << "Uncategorized";
+                }
+                std::cout << " | " << item.expected << '\n';
+            });
         });
     });
 

@@ -117,7 +117,7 @@ TEST_CASE("category list handles an empty month")
     REQUIRE(create_month(repository, "2026-10") == 0);
     const auto saves_before_list = repository.save_count;
 
-    CHECK(run_cli({"budget", "category", "list", "--month", "2026-10"}, repository) == 0);
+    CHECK(run_cli({"budget", "category", "list", "--from", "2026-10", "--to", "2026-10"}, repository) == 0);
     CHECK(repository.load_count == 2);
     CHECK(repository.save_count == saves_before_list);
 }
@@ -130,16 +130,18 @@ TEST_CASE("category list loads categories without saving")
     const auto loads_before_list = repository.load_count;
     const auto saves_before_list = repository.save_count;
 
-    CHECK(run_cli({"budget", "category", "list", "--month", "2026-10"}, repository) == 0);
+    CHECK(run_cli({"budget", "category", "list", "--from", "2026-10", "--to", "2026-10"}, repository) == 0);
     CHECK(repository.load_count == loads_before_list + 1);
     CHECK(repository.save_count == saves_before_list);
 }
 
-TEST_CASE("category list rejects a missing month")
+TEST_CASE("category list accepts an unbounded range and rejects reversed bounds")
 {
     fake_book_repository repository;
 
-    CHECK(run_cli({"budget", "category", "list", "--month", "2026-10"}, repository) == 1);
+    CHECK(run_cli({"budget", "category", "list"}, repository) == 0);
+    CHECK(repository.load_count == 1);
+    CHECK(run_cli({"budget", "category", "list", "--from", "2026-11", "--to", "2026-10"}, repository) == 2);
     CHECK(repository.load_count == 1);
     CHECK(repository.save_count == 0);
 }

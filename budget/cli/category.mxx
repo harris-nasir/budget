@@ -21,6 +21,8 @@ struct category_options
 {
     std::string name;
     std::string month;
+    std::string from;
+    std::string to;
     std::uint32_t allocated{};
     std::uint64_t id{};
     bool force{};
@@ -37,10 +39,9 @@ void add_category_commands(CLI::App &app, category_options &command_options,
     create_command->add_option("--month", command_options.month, "Budget month in YYYY-MM format")->required();
     create_command->add_option("--allocated", command_options.allocated, "Allocated whole-number amount");
 
-    auto *list_command = category_command->add_subcommand("list", "List categories in a budget month");
-    auto *list_month_option =
-        list_command->add_option("--month", command_options.month, "Budget month in YYYY-MM format");
-    list_month_option->required();
+    auto *list_command = category_command->add_subcommand("list", "List categories across budget months");
+    list_command->add_option("--from", command_options.from, "First month to include in YYYY-MM format");
+    list_command->add_option("--to", command_options.to, "Last month to include in YYYY-MM format");
 
     auto *remove_command = category_command->add_subcommand("remove", "Remove a category from a budget month");
     remove_command->add_option("id", command_options.id, "Category ID")->required();
@@ -100,42 +101,62 @@ void add_category_commands(CLI::App &app, category_options &command_options,
     });
 
     list_command->callback([&command_options, &repository, parse_month_option] {
-        const auto requested_month = parse_month_option(command_options.month, "--month");
-        if (!requested_month)
+        std::optional<std::chrono::year_month> from;
+        if (!command_options.from.empty())
         {
-            return;
+            from = parse_month_option(command_options.from, "--from");
+            if (!from)
+            {
+                return;
+            }
         }
 
-        const auto result = budget::application::list_categories(repository, {.year_month = *requested_month});
+        std::optional<std::chrono::year_month> to;
+        if (!command_options.to.empty())
+        {
+            to = parse_month_option(command_options.to, "--to");
+            if (!to)
+            {
+                return;
+            }
+        }
+
+        const auto result = budget::application::list_categories(repository, {.from = from, .to = to});
         if (!result)
         {
             switch (result.error())
             {
-            case budget::application::list_categories_error::month_not_found:
-                std::cerr << "Budget month " << budget::cli::month_value::format(*requested_month)
-                          << " was not found.\n";
-                command_options.exit_code = 1;
+            case budget::application::list_categories_error::from_after_to:
+                std::cerr << "The --from month must not be after the --to month.\n";
+                command_options.exit_code = 2;
                 return;
-
             }
         }
 
-        const auto &categories = result->categories;
-        if (categories.empty())
+        if (result->empty())
         {
-            std::cout << "No categories found for " << budget::cli::month_value::format(*requested_month) << ".\n";
+            std::cout << "No categories found.\n";
             return;
         }
 
-        std::cout << "ID | NAME | ALLOCATED\n";
-        std::ranges::for_each(categories, [&result](const auto &category) {
-            const auto budget = std::ranges::find_if(result->budgets, [&category](const auto &entry) {
-                return entry.period_id == category.period_id && entry.category_id == category.id;
-            });
-            if (budget != result->budgets.end())
+        std::ranges::for_each(*result, [](const auto &listing) {
+            std::cout << budget::cli::month_value::format(listing.year_month) << '\n';
+            if (listing.categories.empty())
             {
-                std::cout << category.id << " | " << category.name << " | " << budget->allocated << '\n';
+                std::cout << "No categories found.\n";
+                return;
             }
+
+            std::cout << "ID | NAME | ALLOCATED\n";
+            std::ranges::for_each(listing.categories, [&listing](const auto &category) {
+                const auto budget = std::ranges::find_if(listing.budgets, [&category](const auto &entry) {
+                    return entry.period_id == category.period_id && entry.category_id == category.id;
+                });
+                if (budget != listing.budgets.end())
+                {
+                    std::cout << category.id << " | " << category.name << " | " << budget->allocated << '\n';
+                }
+            });
         });
     });
 

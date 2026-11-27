@@ -1,7 +1,10 @@
 module;
 
+#include <algorithm>
 #include <chrono>
 #include <expected>
+#include <iterator>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -55,11 +58,13 @@ inline auto create_category(budget::application::book_repository &repository, co
 
 struct list_categories_request
 {
-    std::chrono::year_month year_month;
+    std::optional<std::chrono::year_month> from{};
+    std::optional<std::chrono::year_month> to{};
 };
 
 struct category_listing
 {
+    std::chrono::year_month year_month;
     std::vector<budget::core::category> categories;
     std::vector<budget::core::category_budget> budgets;
     std::vector<budget::core::item> items;
@@ -67,38 +72,37 @@ struct category_listing
 
 enum class list_categories_error
 {
-    month_not_found,
+    from_after_to,
 };
 
-using list_categories_response = std::expected<category_listing, list_categories_error>;
+using list_categories_response = std::expected<std::vector<category_listing>, list_categories_error>;
 
-inline auto list_categories(budget::application::book_repository &repository, const list_categories_request &request)
-    -> list_categories_response
+auto list_categories(budget::application::book_repository &repository,
+                            const list_categories_request &request = {}) -> list_categories_response
 {
+    if (request.from && request.to && *request.from > *request.to)
+    {
+        return std::unexpected{list_categories_error::from_after_to};
+    }
+
     const auto book = repository.load();
-    auto categories = book.list_categories(request.year_month);
-    if (!categories)
-    {
-        return std::unexpected{list_categories_error::month_not_found};
-    }
+    const auto months = book.months();
+    std::vector<budget::core::month> matching_months;
+    std::ranges::copy_if(months, std::back_inserter(matching_months), [&request](const auto &month) {
+        const auto year_month = month.period().year_month;
+        return (!request.from || year_month >= *request.from) && (!request.to || year_month <= *request.to);
+    });
 
-    auto budgets = book.list_category_budgets(request.year_month);
-    if (!budgets)
-    {
-        return std::unexpected{list_categories_error::month_not_found};
-    }
-
-    auto items = book.list_items(request.year_month);
-    if (!items)
-    {
-        return std::unexpected{list_categories_error::month_not_found};
-    }
-
-    return category_listing{
-        .categories = std::move(*categories),
-        .budgets = std::move(*budgets),
-        .items = std::move(*items),
-    };
+    std::vector<category_listing> listings;
+    std::ranges::for_each(matching_months, [&listings](const auto &month) {
+        listings.emplace_back(category_listing{
+            .year_month = month.period().year_month,
+            .categories = month.categories(),
+            .budgets = month.category_budgets(),
+            .items = month.items(),
+        });
+    });
+    return listings;
 }
 
 struct remove_category_request
